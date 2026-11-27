@@ -11,6 +11,11 @@ MATLAB-based golden-model simulation flow, with an illustrative FPGA top level.
   the golden model transaction-by-transaction (with plots).
 - **FPGA**: an illustrative top level (`rtl/fpga_top.v`) wiring the AXI4-Lite fabric to
   switches/buttons/LEDs, with an example (unofficial) Basys 3 pin-out.
+- **Converter control**: a digital controller for a synchronous DC-DC buck converter
+  (PWM with dead time, fixed-point PI loop, soft-start, hardware fault protection),
+  exposed as an AXI4-Lite slave, with an FPGA top level for a Basys 3 + Pmod AD1, and
+  verified closed-loop against a switching model of the power stage — see
+  [section 8](#8-converter-control-dc-dc-buck-controller).
 
 Verified end-to-end with Icarus Verilog + MATLAB: **89/89 AXI4-Lite transactions** and
 **105/105 AXI4-Stream beats** pass against the golden model (see [Verification
@@ -88,14 +93,24 @@ rtl/                          Synthesizable Verilog
   axi_stream_fifo.v             AXI4-Stream synchronous FIFO
   demo_master_seq.v             button-triggered command sequencer (FPGA demo only)
   fpga_top.v                    illustrative FPGA top level
+  conv_ctrl_defines.vh          converter-control register map
+  axi_lite_conv_ctrl_slave.v    DC-DC buck controller (AXI4-Lite slave)  -- section 8
+  conv_pwm.v / conv_pi_ctrl.v   PWM + dead time / PI loop + soft-start
+  conv_adc_ad7476.v             SPI ADC reader (Pmod AD1)
+  conv_init_seq.v, btn_debounce.v, fpga_converter_top.v   converter board top level
 
 tb/                            Testbenches (Icarus Verilog)
   tb_axi_lite_top.v              drives the AXI4-Lite fabric from a stimulus file
   tb_axi_stream_fifo.v           drives the AXI4-Stream FIFO with randomized backpressure
+  tb_converter_ctrl.v            closed-loop converter-controller verification (56 checks)
+  tb_fpga_converter_top.v        converter board-level smoke test
+  buck_plant_model.v             switching buck power-stage model (sim only)
+  ad7476_model.v                 AD7476A serial-ADC model (sim only)
 
 sim/
   run_axi_lite_sim.sh / .ps1     compile + run the AXI4-Lite testbench
   run_axi_stream_sim.sh / .ps1   compile + run the AXI4-Stream testbench
+  run_converter_sim.sh / .ps1    compile + run both converter testbenches
   stimulus/                      MATLAB-generated stimulus + expected-result files
   results/                       simulation logs, VCD waveforms, result files, plots
 
@@ -107,9 +122,12 @@ matlab/
   check_axi_lite_results.m       compares DUT output vs. golden model, plots, PASS/FAIL
   check_axi_stream_results.m     same, for the AXI4-Stream FIFO
   run_full_flow.m                orchestrates the entire flow end-to-end
+  run_converter_flow.m           converter simulations + check + plot
+  check_converter_results.m      converter check summary + closed-loop plot
 
 constraints/
   basys3_example.xdc            EXAMPLE (unofficial) pin mapping for fpga_top.v
+  basys3_converter_example.xdc  EXAMPLE (unofficial) pin mapping for fpga_converter_top.v
 ```
 
 ---
@@ -339,3 +357,155 @@ implementation, not oversights:
 - No AXI4-Stream `TKEEP`/`TSTRB`/`TID`/`TDEST` — only `TDATA`/`TLAST`, sufficient to
   demonstrate the core handshake and packet framing.
 - `fpga_top.v` is illustrative (no debounce/CDC/PLL) — see [section 5](#5-fpga-build-optional).
+
+---
+
+## 8. Converter control (DC-DC buck controller)
+
+A complete digital voltage-mode controller for a synchronous buck converter, built as
+a fourth AXI4-Lite peripheral. It is standalone: the verified 3-slave fabric above is
+left unchanged, and the converter has its own top level and testbenches.
+
+### 8.1 Architecture
+
+```
+ conv_init_seq ──cmd──► axi_lite_master_bfm ══AXI4-Lite══► axi_lite_conv_ctrl_slave
+ (board "firmware":                                        ┌────────────────────────────────┐
+  config table, ARM,                                       │ registers (CTRL, VREF, KP, ...) │
+  VREF / fault-clear                                       │      │                         │
+  buttons)                                                 │      ▼                         │
+                                     adc_data/valid ──────►│ conv_pi_ctrl ──duty──► conv_pwm │──► pwm_h / pwm_l
+                                                           │ (PI, soft-start,      (dead time,│     (gate driver)
+                    conv_adc_ad7476 ◄──── adc_trig ────────│  pre-bias preload)    SR enable) │
+                    (SPI, Pmod AD1)                        │ protection: OVP / OCP / ADC     │◄── ocp_n
+                                                           │ timeout → latched, gates off    │
+                                                           └────────────────────────────────┘
+```
+
+| File | Role |
+|------|------|
+| `rtl/conv_pwm.v` | 16-bit edge-aligned PWM; period/duty shadowed at period start (no runt pulses); dead-time insertion (`pwm_h`/`pwm_l` never both high); ADC trigger at mid on-time; gradual synchronous-rectifier enable |
+| `rtl/conv_pi_ctrl.v` | Q4.12 fixed-point PI (2 DSP multiplies), integrator clamped to `[0, DUTY_MAX]` (anti-windup), soft-start reference ramp, pre-bias-safe start-up, bumpless open↔closed loop, slewed open-loop duty |
+| `rtl/axi_lite_conv_ctrl_slave.v` | AXI4-Lite register block + hardware protection; instantiates the PI and PWM |
+| `rtl/conv_adc_ad7476.v` | SPI reader for an AD7476A 12-bit ADC (Pmod AD1), 6.25 MHz SCLK, MISO synchronized |
+| `rtl/conv_init_seq.v` | CPU-less "firmware": writes the configuration over AXI4-Lite after reset, then services ARM / set-VREF / fault-clear |
+| `rtl/btn_debounce.v` | 2-FF synchronizer + 1 ms debouncer |
+| `rtl/fpga_converter_top.v` | Board top level (synchronized reset, debounced inputs, hardware ARM interlock on the gate pins) |
+| `constraints/basys3_converter_example.xdc` | Example (unofficial) Basys 3 pin-out: Pmod AD1 on JA, gate signals + `ocp_n` on JB |
+
+**Protection is entirely in hardware** and does not rely on software polling. These
+conditions immediately turn both switches off, clear the PI state, and latch until
+`CTRL.FAULT_CLR` is written:
+- **OVP**: an ADC sample above `OVP_LIMIT`.
+- **OCP**: the external comparator pulls `ocp_n` low. `FAULT_CLR` is refused while the
+  comparator is still asserted.
+- **ADC timeout**: 8 PWM periods without a sample in closed loop.
+
+**Start-up into a pre-biased output.** A synchronous buck that restarts at zero duty
+into a charged output capacitor turns the low-side FET on almost 100% of the time and
+discharges the capacitor through the inductor. An early version of this design did
+exactly that in simulation: −8 A inductor current, with Vout swinging to −1.4 V after
+every fault restart. Three mechanisms prevent it now:
+1. The soft-start ramp begins at the *measured* output, not at 0.
+2. The integrator is preloaded with `vmeas × FF_GAIN + dead time`, i.e. the duty that
+   holds the present output.
+3. The low-side switch stays off (diode emulation) until the loop has caught up. Its
+   on-time is then brought in gradually (4 cycles per period) instead of all at once.
+
+### 8.2 Register map (`rtl/conv_ctrl_defines.vh`, base `0x0000_3000` on the board)
+
+| Offset | Name | Access | Description |
+|--------|------|--------|-------------|
+| `0x00` | `CTRL` | rw | `[0]` EN, `[1]` CLOSED_LOOP, `[2]` FAULT_CLR (write-1 pulse, reads 0) |
+| `0x04` | `STATUS` | ro | `[0]` running, `[1]` OVP, `[2]` OCP, `[3]` ADC timeout, `[4]` soft-start done, `[5]` duty saturated, `[6]` synchronous mode |
+| `0x08` | `PERIOD` | rw | PWM period in clk cycles (reset 1000 = 100 kHz; min 16) |
+| `0x0C` | `DEADTIME` | rw | dead time in clk cycles (reset 10 = 100 ns) |
+| `0x10` | `VREF` | rw | output target, ADC codes |
+| `0x14` | `KP` | rw | proportional gain, Q4.12 |
+| `0x18` | `KI` | rw | integral gain per sample, Q4.12 |
+| `0x1C` | `DUTY_MAX` | rw | duty clamp (reset **0**, so nothing switches until it is set) |
+| `0x20` | `DUTY_MAN` | rw | open-loop duty (bring-up; slewed 1 count / period) |
+| `0x24` | `RAMP_STEP` | rw | soft-start step, ADC codes per sample (0 = no ramp) |
+| `0x28` | `OVP_LIMIT` | rw | over-voltage trip level, ADC codes (reset full scale) |
+| `0x2C` | `VMEAS` | ro | last ADC sample |
+| `0x30` | `DUTY` | ro | duty currently applied |
+| `0x34` | `VREF_ACT` | ro | soft-start (ramped) reference |
+| `0x38` | `SAMPLES` | ro | ADC samples consumed |
+| `0x3C` | `ID` | ro | `0xC0DE0C01` |
+| `0x40` | `FF_GAIN` | rw | start-up duty preload, Q4.12 duty counts per ADC code (≈ `PERIOD / VIN_codes`; 0 = off) |
+
+AXI behaviour matches the other slaves: byte strobes, SLVERR on unaligned access, writes
+to read-only registers ignored with OKAY, and unused slots `0x44`–`0x7C` read 0.
+
+### 8.3 Verification
+
+The simulated power stage (`tb/buck_plant_model.v`) is a *switching* model, not an
+averaged one. It is stepped every 10 ns clock and driven by the real gate signals, so
+dead time, body-diode conduction, DCM and shoot-through all behave as they would on
+hardware:
+- 12 V input, 22 µH (30 mΩ DCR), 220 µF (10 mΩ ESR), 5 Ω load.
+- The output is sensed through a 0.25 divider into an AD7476A behavioural model
+  (`tb/ad7476_model.v`), which the real SPI reader RTL reads.
+
+```bash
+./sim/run_converter_sim.sh          # or .\sim\run_converter_sim.ps1 — ~3 min
+```
+```matlab
+>> run_converter_flow               % same, plus summary + plot (sim/results/conv_check.png)
+```
+
+Results (`KP = 128`, `KI = 20`, 100 kHz):
+
+| Test | Result |
+|------|--------|
+| Register access (readback, WSTRB, SLVERR, RO, unused slots) | pass |
+| Open loop, D = 250/1000 | 2.84 V (ideal 2.87 V); duty slew limits peak iL to 1.35 A (7.2 A without it) |
+| Closed-loop soft-start to 5.0 V | 5.008 V average (+0.13%), 3% overshoot, < 40 mV p-p ripple |
+| Load step 1 A → 2 A | 5.4% undershoot, recovers to 5.006 V |
+| Reference step 5.0 V → 3.3 V | 3.31 V |
+| OVP / OCP / ADC-timeout trip → clear → restart | gates off, latched until cleared; restart dip ≤ 57 mV, **inductor current never negative** |
+| Continuous monitors | zero shoot-through cycles; dead time ≥ 11 cycles on every one of ~8000 turn-ons; zero reverse-current cycles in diode emulation |
+| **Total** | **56/56 controller checks, 10/10 board-level checks** (`tb/tb_fpga_converter_top.v`: init sequencer, ARM switch, VREF button, OCP pin + clear button) |
+
+![Converter closed-loop run](docs/images/converter_closed_loop.png)
+
+*Top to bottom: output voltage against the ramped reference, inductor current and
+applied duty over the full test sequence. Gaps are periods where the converter is
+stopped or faulted, when no ADC samples are taken.*
+
+### 8.4 FPGA build and bring-up
+
+Add every file under `rtl/` plus `constraints/basys3_converter_example.xdc` to a Vivado
+project, set `fpga_converter_top` as the top module, and build.
+
+| Control | Function |
+|---------|----------|
+| `sw[15]` | ARM. Starts the converter with a soft-start; also hard-gates the PWM pins |
+| `sw[11:0]` + `btnU` | load a new `VREF` (ADC codes; 1552 ≈ 5.0 V, 1024 ≈ 3.3 V with the 0.25 divider) |
+| `btnD` | clear latched faults |
+| `btnC` | reset |
+| `led[0..6]` | running / OVP / OCP / ADC timeout / soft-start done / duty saturated / init done |
+| `led[15:7]` | output-voltage bar graph (`VMEAS[11:3]`) |
+
+> **This drives power hardware. Read this before connecting a power stage.**
+> - The default gains, `FF_GAIN`, `OVP_LIMIT` and divider scaling in `conv_init_seq.v`
+>   match the *simulated* stage. Re-derive them for your own L, C, Vin and sense
+>   divider, and re-run the testbench with your values first.
+> - `ocp_n` is fail-safe: it has a pull-down, so an unconnected pin reads as a permanent
+>   over-current and the controller will not switch. Wire it to a real current
+>   comparator. Tie it to 3V3 only for bench tests with no power stage.
+> - Check gate-driver polarity and that your driver's own dead time doesn't conflict.
+>   Watch `pwm_h`/`pwm_l` on a scope with the power stage unpowered before applying Vin.
+> - The design has been verified in simulation only. It has **not** been synthesized
+>   (no Vivado run was available) or tested on hardware.
+
+### 8.5 Known limitations
+
+- Voltage-mode PI control. The LC resonance (~2.3 kHz, Q ≈ 5) limits loop crossover to
+  a few hundred Hz, so transients settle in milliseconds. Faster response would need a
+  type-III compensator or current-mode control.
+- No input-voltage feed-forward: `FF_GAIN` assumes a fixed nominal Vin. The second Pmod
+  AD1 channel could measure Vin for this.
+- The ADC samples mid on-time, where the output-ripple valley sits. This gives a small
+  (~0.1–0.3%) high bias in the regulated average.
+- OCP relies on an external comparator; there is no current sensing through the ADC.
