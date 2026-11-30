@@ -16,10 +16,21 @@ MATLAB-based golden-model simulation flow, with an illustrative FPGA top level.
   exposed as an AXI4-Lite slave, with an FPGA top level for a Basys 3 + Pmod AD1, and
   verified closed-loop against a switching model of the power stage — see
   [section 8](#8-converter-control-dc-dc-buck-controller).
+- **Fieldbus sync for an RTOS**: a SYNC0 synchronization unit (EtherCAT DC / PROFINET IRT)
+  that applies RTOS-computed setpoints at a fixed instant, phase-locks the PWM to the bus
+  cycle and stops the stage in hardware on a missed deadline, plus a FreeRTOS driver
+  skeleton — see [section 9](#9-fieldbus-synchronization-for-an-rtos-ethercat--profinet).
 
-Verified end-to-end with Icarus Verilog + MATLAB: **89/89 AXI4-Lite transactions** and
-**105/105 AXI4-Stream beats** pass against the golden model (see [Verification
-results](#verification-results)).
+Verified in simulation with Icarus Verilog + MATLAB:
+- **89/89 AXI4-Lite transactions** and **105/105 AXI4-Stream beats** pass against the
+  golden model.
+- **56/56 converter-controller checks** and **10/10 board-level checks** pass, closed-loop
+  against a switching power-stage model.
+- **43/43 fieldbus-sync checks** pass, with a modelled RTOS whose response time varies by
+  65 µs while setpoints still reach the plant within a 10 ns window after SYNC0.
+
+See [section 6](#6-verification-results). Nothing has been synthesized or run on
+hardware yet.
 
 ---
 
@@ -98,12 +109,15 @@ rtl/                          Synthesizable Verilog
   conv_pwm.v / conv_pi_ctrl.v   PWM + dead time / PI loop + soft-start
   conv_adc_ad7476.v             SPI ADC reader (Pmod AD1)
   conv_init_seq.v, btn_debounce.v, fpga_converter_top.v   converter board top level
+  sync_unit_defines.vh          fieldbus sync-unit register map
+  axi_lite_sync_unit.v          SYNC0 sync unit: setpoint commit, capture, PLL  -- section 9
 
 tb/                            Testbenches (Icarus Verilog)
   tb_axi_lite_top.v              drives the AXI4-Lite fabric from a stimulus file
   tb_axi_stream_fifo.v           drives the AXI4-Stream FIFO with randomized backpressure
   tb_converter_ctrl.v            closed-loop converter-controller verification (56 checks)
   tb_fpga_converter_top.v        converter board-level smoke test
+  tb_sync_unit.v                 sync unit + converter + modelled RTOS (43 checks)
   buck_plant_model.v             switching buck power-stage model (sim only)
   ad7476_model.v                 AD7476A serial-ADC model (sim only)
 
@@ -111,6 +125,7 @@ sim/
   run_axi_lite_sim.sh / .ps1     compile + run the AXI4-Lite testbench
   run_axi_stream_sim.sh / .ps1   compile + run the AXI4-Stream testbench
   run_converter_sim.sh / .ps1    compile + run both converter testbenches
+  run_sync_sim.sh / .ps1         compile + run the sync-unit system testbench
   stimulus/                      MATLAB-generated stimulus + expected-result files
   results/                       simulation logs, VCD waveforms, result files, plots
 
@@ -124,6 +139,13 @@ matlab/
   run_full_flow.m                orchestrates the entire flow end-to-end
   run_converter_flow.m           converter simulations + check + plot
   check_converter_results.m      converter check summary + closed-loop plot
+  check_sync_results.m           sync-unit check summary + phase / setpoint plot
+
+sw/motion_node/                FreeRTOS firmware skeleton for the sync unit (section 9)
+  sync_unit_regs.h               register map for C (checked against the RTL)
+  motion_node.c / .h             SYNC0-driven motion task, ISR, start / fault handling
+  example_app.c                  example application + deadline supervisor
+  check_regmap.py, check.sh      register-map cross-check + compile check
 
 constraints/
   basys3_example.xdc            EXAMPLE (unofficial) pin mapping for fpga_top.v
@@ -138,7 +160,8 @@ constraints/
 |-------------------|--------------------------------------------|-------------|
 | **MATLAB**        | stimulus generation, golden model, checking, plots | R2024b (needs `string` support, R2017a+) |
 | **Icarus Verilog**| compiling/simulating the Verilog (`iverilog`, `vvp`) | 12.0 (`s20150603`) |
-| *(optional)* Xilinx Vivado | synthesizing `fpga_top.v` for real hardware | not required for simulation |
+| *(optional)* Xilinx Vivado | synthesizing `fpga_top.v` / `fpga_converter_top.v` for real hardware | not required for simulation; no Vivado run has been done yet |
+| *(optional)* Python 3 + gcc | `sw/motion_node/check.sh` (register-map cross-check + firmware compile check) | Python 3.9, gcc (MSYS2 MinGW-w64) |
 
 No MATLAB toolboxes are required — only base MATLAB (`rng`, `textscan`, `bitand`, etc.).
 
@@ -205,6 +228,24 @@ regenerating stimulus every time:
 >> check_axi_stream_results();
 ```
 
+The converter and fieldbus-sync testbenches are self-checking and are not part of
+`run_full_flow`, because they simulate the power stage cycle by cycle and take a few
+minutes each:
+
+```bash
+./sim/run_converter_sim.sh     # converter controller (56 checks) + board top (10 checks), ~3 min
+./sim/run_sync_sim.sh          # sync unit + converter + modelled RTOS (43 checks), ~2.5 min
+./sw/motion_node/check.sh      # firmware: register-map cross-check + compile check
+```
+
+```matlab
+>> run_converter_flow          % runs both converter testbenches, then summary + plot
+>> check_sync_results          % summary + plot after ./sim/run_sync_sim.sh
+```
+
+`tb_sync_unit` takes an optional random seed for its SYNC0 jitter and RTOS timing, e.g.
+`vvp sim/results/sync_sim.out +seed=7`.
+
 ### 4.3 Inspecting waveforms
 
 Both testbenches dump VCD waveforms to `sim/results/axi_lite_wave.vcd` and
@@ -250,7 +291,28 @@ implementation + bitstream generation as usual.
 
 ## 6. Verification results
 
-Running `run_full_flow` on this repo (Icarus Verilog 12.0, MATLAB R2024b) produces:
+All results are from simulation (Icarus Verilog 12.0, MATLAB R2024b). Nothing has been
+synthesized or run on hardware yet.
+
+| Suite | Testbench | Result | Details |
+|-------|-----------|--------|---------|
+| AXI4-Lite fabric | `tb/tb_axi_lite_top.v` | **89/89** transactions match the golden model | below |
+| AXI4-Stream FIFO | `tb/tb_axi_stream_fifo.v` | **105/105** beats match | below |
+| Converter controller | `tb/tb_converter_ctrl.v` | **56/56** checks | [8.3](#83-verification) |
+| Converter board top | `tb/tb_fpga_converter_top.v` | **10/10** checks | [8.3](#83-verification) |
+| Fieldbus sync unit + RTOS model | `tb/tb_sync_unit.v` | **43/43** checks, 3 random seeds | [9.3](#93-verification) |
+| Firmware register map | `sw/motion_node/check_regmap.py` | **71/71** symbols match the RTL | [9.4](#94-firmware-side-swmotion_node) |
+
+Headline numbers:
+- **Converter:** regulates 5.0 V to within 0.13% with under 40 mV p-p ripple, and
+  restarts into a charged output without reverse inductor current.
+- **Sync unit:** while the modelled RTOS's response time varies between 15 and 80 µs,
+  setpoints reach the plant 30–39.5 ns after SYNC0 every cycle. The PWM stays locked to
+  the bus cycle within a 38–50 ns spread, despite 50 ppm clock drift.
+
+### AXI fabric
+
+Running `run_full_flow` on this repo produces:
 
 ```
 PASS: all 89 AXI4-Lite transactions matched the golden model
@@ -416,8 +478,8 @@ every fault restart. Three mechanisms prevent it now:
 
 | Offset | Name | Access | Description |
 |--------|------|--------|-------------|
-| `0x00` | `CTRL` | rw | `[0]` EN, `[1]` CLOSED_LOOP, `[2]` FAULT_CLR (write-1 pulse, reads 0) |
-| `0x04` | `STATUS` | ro | `[0]` running, `[1]` OVP, `[2]` OCP, `[3]` ADC timeout, `[4]` soft-start done, `[5]` duty saturated, `[6]` synchronous mode |
+| `0x00` | `CTRL` | rw | `[0]` EN, `[1]` CLOSED_LOOP, `[2]` FAULT_CLR (write-1 pulse, reads 0), `[3]` VREF_SRC (1 = reference from the sync unit, section 9) |
+| `0x04` | `STATUS` | ro | `[0]` running, `[1]` OVP, `[2]` OCP, `[3]` ADC timeout, `[4]` soft-start done, `[5]` duty saturated, `[6]` synchronous mode, `[7]` external (sync-unit) fault |
 | `0x08` | `PERIOD` | rw | PWM period in clk cycles (reset 1000 = 100 kHz; min 16) |
 | `0x0C` | `DEADTIME` | rw | dead time in clk cycles (reset 10 = 100 ns) |
 | `0x10` | `VREF` | rw | output target, ADC codes |
@@ -509,3 +571,115 @@ project, set `fpga_converter_top` as the top module, and build.
 - The ADC samples mid on-time, where the output-ripple valley sits. This gives a small
   (~0.1–0.3%) high bias in the regulated average.
 - OCP relies on an external comparator; there is no current sensing through the ADC.
+
+---
+
+## 9. Fieldbus synchronization for an RTOS (EtherCAT / PROFINET)
+
+### 9.1 The problem
+
+Coordinated multi-axis motion needs every drive to sample feedback and apply its
+new setpoint at the same instant every cycle. EtherCAT (Distributed Clocks, SYNC0) and
+PROFINET IRT (isochronous mode) deliver that instant to each node with sub-microsecond
+accuracy. The weak link is usually the drive's own software. If an RTOS task applies
+setpoints "when it gets round to it", every few microseconds of interrupt latency or
+execution-time variation turns into axis-to-axis skew. A free-running PWM carrier adds
+a slow beat against the bus cycle as well.
+
+### 9.2 The approach: hardware owns *when*, the RTOS owns *what*
+
+`rtl/axi_lite_sync_unit.v` sits between the fieldbus slave controller and the
+converter. It handles the timing so that the RTOS only has to meet a **deadline**, not
+hit an **instant**:
+
+| When | What happens (hardware) |
+|------|--------------------------|
+| SYNC0 edge | Committed setpoints `SP0..3` become active (atomically, all four); if nothing was committed, the previous setpoints are held and a late cycle is counted. SYNC0 is timestamped and the PWM phase error measured. |
+| SYNC0 + `CAPTURE_SHIFT` | Feedback `FB0..3` is captured as one consistent snapshot and the cycle IRQ is raised. |
+| Any time before the next SYNC0 | The RTOS task reads FB, computes, writes SP and `COMMIT`. `COMMIT_LAT_MAX` records its worst response time in hardware. |
+| Every PWM period | The carrier period is trimmed by ±1 clock (PI law, removes phase offset *and* ppm drift), so the PWM stays phase-locked to SYNC0. |
+| `LATE_LIMIT` missed cycles, or no SYNC0 for 1.5 cycles | `SP_FAULT` / `SYNC_LOST` latched; the converter (via `ext_fault`) turns both gates off within one clock. |
+
+The converter takes its reference from `SP0` when `CTRL.VREF_SRC = 1`, phase-locks
+its PWM through a new `period_trim` input, and treats the sync unit's fault as
+`STATUS.EXT`. With the hooks tied to 0 it behaves exactly as before: all 56 + 10
+converter checks still pass.
+
+Register map: `rtl/sync_unit_defines.vh` (mirrored for C in
+`sw/motion_node/sync_unit_regs.h`).
+
+### 9.3 Verification
+
+`tb/tb_sync_unit.v` closes the full loop: sync unit + converter + SPI ADC + switching
+power stage, driven by an **RTOS model**. The model wakes on the IRQ after a random 1–20 µs
+interrupt latency, runs for a random 5–60 µs, then commits the next point of a
+3.3 V → 5.0 V trajectory. SYNC0 runs at 250 µs (4 kHz) with **+50 ppm drift** against the
+FPGA clock and **±20 ns edge jitter**.
+
+```bash
+./sim/run_sync_sim.sh                # or .\sim\run_sync_sim.ps1 — ~2.5 min
+```
+```matlab
+>> check_sync_results                % summary + plot (sim/results/sync_check.png)
+```
+
+Results across three random seeds (20261130, 7, 424242); where seeds differ, the range
+covers all three:
+
+| Property | Result |
+|----------|--------|
+| RTOS commit time after SYNC0 | varies 15–80 µs from cycle to cycle |
+| Setpoint applied after SYNC0 | **30.0–39.5 ns**, a spread of one clock, independent of RTOS timing |
+| Feedback capture / IRQ | 5030–5039.5 ns after SYNC0 (`CAPTURE_SHIFT` = 5 µs), one-clock spread |
+| PWM vs SYNC0, PLL off | drifts ~180 ns per 16 cycles (the beat) |
+| PWM vs SYNC0, PLL on | locks in 13–14 cycles; within a 38–50 ns spread of the master's ideal time grid |
+| `COMMIT_LAT_MAX` | 79.3 µs, matching the modelled RTOS worst case |
+| Lost / torn / mid-cycle setpoints | none (sequence-tagged, checked every cycle) |
+| Commit in the same clock as SYNC0 | applied cleanly one edge later |
+| One RTOS overrun | setpoint held, counted as one late cycle, no fault |
+| RTOS stall (3 cycles) | `SP_FAULT`, gates off **10 ns** later, clean recovery and relock |
+| SYNC0 lost | `SYNC_LOST`, converter stopped, recovery and relock |
+| **Total** | **43/43 checks** |
+
+![Sync unit system run](docs/images/sync_unit_run.png)
+
+*Top: PWM carrier phase at each SYNC0 edge: it drifts while free-running, then is
+pulled in and held once the PLL is enabled (circles = locked). The two dips are the
+deliberate fault tests, where the converter stops and its PWM with it. Bottom:
+setpoint `SP0` and converter output. The output collapses during the two faults
+because the hardware stops the converter, and recovers after the faults are cleared.*
+
+### 9.4 Firmware side (`sw/motion_node/`)
+
+A FreeRTOS driver for the CPU that will replace the CPU-less init sequencer:
+- **ISR** (`motion_node_sync_isr`): acknowledges the level IRQ and calls
+  `vTaskNotifyGiveFromISR`. That's all it does.
+- **Motion task** (highest priority): reads `FB0..3`, calls the application's bounded
+  `compute()` callback, then writes `SP0..3` and `COMMIT`. On `SP_FAULT` / `SYNC_LOST`
+  it calls `on_fault()`. The hardware has already stopped the stage by then.
+- `motion_node_start()` enables the converter only once a real setpoint has been
+  applied, then waits for PLL lock. `motion_node_clear_faults()` clears the sync unit
+  first, then the converter.
+- `example_app.c` shows a rate-limited target from fieldbus process data, plus a
+  low-priority supervisor that watches the hardware-measured deadline margin.
+
+`sw/motion_node/check.sh` cross-checks all 71 register-map symbols between the C
+header and the Verilog defines, and compiles the driver with
+`-Wall -Wextra -Wpedantic -Werror`. That compile is against minimal FreeRTOS API stubs
+(`host_check/`), so it checks the code compiles, not that it runs on a target.
+
+### 9.5 What is not done yet
+
+- **CPU + fieldbus integration.** The next step is a Vivado block design: MicroBlaze
+  (or Zynq PS) + FreeRTOS, an AXI interconnect to both slaves, and an AXI INTC for the
+  sync IRQ. Then an EtherCAT slave controller (e.g. a LAN9252 over SPI with the
+  open-source SOES stack) providing SYNC0 and process data. For PROFINET, the
+  open-source p-net stack covers RT class only; IRT isochronous mode needs certified
+  hardware (e.g. netX / ERTEC). The Basys 3 has no Ethernet, so this needs a different
+  board or an add-on.
+- **Motor drives.** Robot joints need a three-phase inverter with FOC. The converter's
+  loop is the stepping stone (it becomes the current loop), and the sync unit's
+  4 × 32-bit SP/FB channels are sized for CiA 402 cyclic modes (target position /
+  velocity / torque, actual position + status).
+- **Verification scope.** All of this has been verified in simulation only. Nothing has
+  been synthesized or run on hardware.

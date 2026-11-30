@@ -66,13 +66,21 @@ module axi_lite_conv_ctrl_slave (
     output wire        pwm_l,
 
     output wire [7:0]  status_o,      // STATUS register, for LEDs / debug
-    output wire [11:0] vmeas_o
+    output wire [11:0] vmeas_o,
+
+    // ------------------------- fieldbus sync hooks ------------------------
+    // (tie period_trim / ext_fault / vref_ext to 0 when no sync unit is used)
+    input  wire signed [1:0] period_trim, // PWM phase-lock trim from the sync unit
+    input  wire        ext_fault,     // latched as STATUS.EXT, stops the converter
+    input  wire [11:0] vref_ext,      // reference used when CTRL.VREF_SRC = 1
+    output wire        period_start_o,
+    output wire [15:0] duty_o
 );
 
     // ======================================================================
     // Registers
     // ======================================================================
-    reg        ctrl_en, ctrl_cl;
+    reg        ctrl_en, ctrl_cl, ctrl_vref_src;
     reg [15:0] r_period;
     reg [7:0]  r_deadtime;
     reg [11:0] r_vref;
@@ -86,8 +94,9 @@ module axi_lite_conv_ctrl_slave (
     reg [31:0] sample_cnt;
     reg        fault_clr;                 // 1-cycle pulse from CTRL write
 
-    reg        ovp_fault, ocp_fault, adc_to_fault;
-    wire       any_fault = ovp_fault | ocp_fault | adc_to_fault;
+    reg        ovp_fault, ocp_fault, adc_to_fault, ext_fault_l;
+    wire       any_fault = ovp_fault | ocp_fault | adc_to_fault | ext_fault_l;
+    wire [11:0] vref_sel = ctrl_vref_src ? vref_ext : r_vref;
     wire       run       = ctrl_en & ~any_fault;
 
     wire [15:0] pi_duty, pwm_duty_applied;
@@ -99,7 +108,8 @@ module axi_lite_conv_ctrl_slave (
     // or always in open-loop bring-up mode.
     wire        sync_en = startup_done | ~ctrl_cl;
 
-    wire [31:0] status_word = {25'd0,
+    wire [31:0] status_word = {24'd0,
+                               ext_fault_l,    // [7]
                                sync_en & run,  // [6]
                                duty_sat,       // [5]
                                ss_done & run,  // [4]
@@ -110,6 +120,8 @@ module axi_lite_conv_ctrl_slave (
 
     assign status_o = status_word[7:0];
     assign vmeas_o  = vmeas;
+    assign period_start_o = period_start;
+    assign duty_o   = pwm_duty_applied;
 
     // ======================================================================
     // Datapath: PI controller + PWM
@@ -122,7 +134,7 @@ module axi_lite_conv_ctrl_slave (
         .sample_valid (adc_valid & run),
         .tick         (period_start),
         .vmeas        (adc_data),
-        .vref_target  (r_vref),
+        .vref_target  (vref_sel),
         .ramp_step    (r_ramp_step),
         .kp           (r_kp),
         .ki           (r_ki),
@@ -145,6 +157,7 @@ module axi_lite_conv_ctrl_slave (
         .duty         (pi_duty),
         .deadtime     (r_deadtime),
         .sync_en      (sync_en),
+        .period_trim  (period_trim),
         .pwm_h        (pwm_h),
         .pwm_l        (pwm_l),
         .adc_trig     (adc_trig),
@@ -164,6 +177,7 @@ module axi_lite_conv_ctrl_slave (
             ovp_fault            <= 1'b0;
             ocp_fault            <= 1'b0;
             adc_to_fault         <= 1'b0;
+            ext_fault_l          <= 1'b0;
             vmeas                <= 12'd0;
             sample_cnt           <= 32'd0;
             periods_since_sample <= 4'd0;
@@ -188,6 +202,7 @@ module axi_lite_conv_ctrl_slave (
                 ovp_fault    <= 1'b0;
                 ocp_fault    <= ~ocp_sync[1];
                 adc_to_fault <= 1'b0;
+                ext_fault_l  <= ext_fault;   // stays latched while still asserted
             end else begin
                 if (adc_valid && (adc_data > r_ovp_limit))
                     ovp_fault <= 1'b1;
@@ -195,6 +210,8 @@ module axi_lite_conv_ctrl_slave (
                     ocp_fault <= 1'b1;
                 if (periods_since_sample >= `CONV_ADC_TIMEOUT_PERIODS)
                     adc_to_fault <= 1'b1;
+                if (ext_fault)
+                    ext_fault_l <= 1'b1;
             end
         end
     end
@@ -233,7 +250,7 @@ module axi_lite_conv_ctrl_slave (
     reg [31:0] wr_old;
     always @* begin
         case (w_off)
-            `CONV_REG_CTRL:      wr_old = {30'd0, ctrl_cl, ctrl_en};
+            `CONV_REG_CTRL:      wr_old = {28'd0, ctrl_vref_src, 1'b0, ctrl_cl, ctrl_en};
             `CONV_REG_PERIOD:    wr_old = {16'd0, r_period};
             `CONV_REG_DEADTIME:  wr_old = {24'd0, r_deadtime};
             `CONV_REG_VREF:      wr_old = {20'd0, r_vref};
@@ -265,6 +282,7 @@ module axi_lite_conv_ctrl_slave (
             // OVP_LIMIT resets to full scale -- program it before enabling.
             ctrl_en      <= 1'b0;
             ctrl_cl      <= 1'b0;
+            ctrl_vref_src <= 1'b0;
             r_period     <= 16'd1000;  // 100 kHz at 100 MHz
             r_deadtime   <= 8'd10;     // 100 ns
             r_vref       <= 12'd0;
@@ -301,6 +319,7 @@ module axi_lite_conv_ctrl_slave (
                                 `CONV_REG_CTRL: begin
                                     ctrl_en <= wr_val[`CONV_CTRL_EN];
                                     ctrl_cl <= wr_val[`CONV_CTRL_CL];
+                                    ctrl_vref_src <= wr_val[`CONV_CTRL_VREF_SRC];
                                     // FAULT_CLR is write-1-to-pulse; only
                                     // honoured if byte 0 is actually written
                                     fault_clr <= eff_wstrb[0] & eff_wdata[`CONV_CTRL_FCLR];
@@ -346,7 +365,7 @@ module axi_lite_conv_ctrl_slave (
     reg [31:0] rd_val;
     always @* begin
         case ({1'b0, s_axi_araddr[6:2], 2'b00})
-            `CONV_REG_CTRL:      rd_val = {30'd0, ctrl_cl, ctrl_en};
+            `CONV_REG_CTRL:      rd_val = {28'd0, ctrl_vref_src, 1'b0, ctrl_cl, ctrl_en};
             `CONV_REG_STATUS:    rd_val = status_word;
             `CONV_REG_PERIOD:    rd_val = {16'd0, r_period};
             `CONV_REG_DEADTIME:  rd_val = {24'd0, r_deadtime};

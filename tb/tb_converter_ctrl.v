@@ -118,7 +118,9 @@ module tb_converter_ctrl #(
         .adc_data (adc_data), .adc_valid (adc_valid & ~adc_kill), .adc_trig (adc_trig),
         .ocp_n (ocp_n),
         .pwm_h (pwm_h), .pwm_l (pwm_l),
-        .status_o (status), .vmeas_o (vmeas)
+        .status_o (status), .vmeas_o (vmeas),
+        .period_trim (2'sb00), .ext_fault (1'b0), .vref_ext (12'd0),
+        .period_start_o (), .duty_o ()
     );
 
     conv_adc_ad7476 #(.HALF_DIV(8)) u_adc (

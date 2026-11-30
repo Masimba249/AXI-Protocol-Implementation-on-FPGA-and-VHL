@@ -17,6 +17,7 @@
 
 // Register offsets (byte addresses relative to CONV_BASE)
 `define CONV_REG_CTRL        8'h00  // rw  [0]=EN [1]=CLOSED_LOOP [2]=FAULT_CLR (write-1 pulse, reads 0)
+                                    //     [3]=VREF_SRC (0 = VREF register, 1 = vref_ext, e.g. sync unit SP0)
 `define CONV_REG_STATUS      8'h04  // ro  see CONV_ST_* below
 `define CONV_REG_PERIOD      8'h08  // rw  [15:0] PWM period, clk cycles (min 16)
 `define CONV_REG_DEADTIME    8'h0C  // rw  [7:0]  dead time, clk cycles
@@ -41,6 +42,7 @@
 `define CONV_CTRL_EN        0
 `define CONV_CTRL_CL        1
 `define CONV_CTRL_FCLR      2
+`define CONV_CTRL_VREF_SRC  3
 
 // STATUS bits
 `define CONV_ST_RUNNING     0   // PWM is switching (EN=1 and no fault latched)
@@ -51,6 +53,7 @@
 `define CONV_ST_DUTY_SAT    5   // PI output is clamped at 0 or DUTY_MAX
 `define CONV_ST_SYNC        6   // low-side switch active (synchronous mode);
                                 // 0 during closed-loop start-up = diode emulation
+`define CONV_ST_EXT         7   // external fault latched (ext_fault input, e.g. sync unit)
 
 // Fixed-point fraction bits for KP / KI (Q4.12)
 `define CONV_GAIN_FRAC      12
