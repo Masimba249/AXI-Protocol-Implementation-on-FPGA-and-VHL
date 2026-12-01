@@ -357,7 +357,8 @@ module tb_foc_drive;
         // drive tuning (derivation in README section 10.3)
         d_wr(`FOC_REG_KP_I, 32'd8360);  d_wr(`FOC_REG_KI_I, 32'd418);
         d_wr(`FOC_REG_KP_V, 32'd19660); d_wr(`FOC_REG_KI_V, 32'd123);
-        d_wr(`FOC_REG_KP_P, 32'd100);   d_wr(`FOC_REG_POS_FF, 32'd0);   // master sends offsets
+        d_wr(`FOC_REG_KP_P, 32'd150);   d_wr(`FOC_REG_POS_FF, 32'd0);   // master sends offsets
+        d_wr(`FOC_REG_VEL_SPW, 32'd3072);                 // CSV set-point weight b = 0.75
         d_wr(`FOC_REG_DT_COMP, 32'd25);                   // DEADTIME / 2
         d_wr(`FOC_REG_IQ_LIMIT, 32'd320);                 // 2 A
         d_wr(`FOC_REG_VEL_LIMIT, 32'd120);

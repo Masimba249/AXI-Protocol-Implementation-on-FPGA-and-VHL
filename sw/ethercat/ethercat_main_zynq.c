@@ -80,7 +80,8 @@ int main(void)
     static const ethercat_app_cfg_t app = {
         .sync_base = SYNC_BASE, .foc_base = FOC_BASE, .watchdog_cycles = 40,
         .period = 5000, .deadtime = 50, .dt_comp = 25,
-        .kp_i = 8360, .ki_i = 418, .kp_v = 19660, .ki_v = 123, .kp_p = 100, .bemf_k = 16364,
+        .kp_i = 8360, .ki_i = 418, .kp_v = 19660, .ki_v = 123, .kp_p = 150, .bemf_k = 16364,
+        .vel_spw = 3072,
         .iq_limit = 320, .vel_limit = 120, .v_limit = 1000, .oc_limit = 1600,
         .elec_scale = 4096, .enc_offset = 0,            /* run ALIGN first (README 10.4) */
         .i_offset_a = 2048, .i_offset_b = 2048,         /* calibrate (README 10.4) */

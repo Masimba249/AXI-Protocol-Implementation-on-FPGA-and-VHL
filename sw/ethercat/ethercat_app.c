@@ -57,6 +57,7 @@ void ethercat_app_init(const ethercat_app_cfg_t *cfg)
     FOC(FOC_REG_KP_P)         = cfg->kp_p;
     FOC(FOC_REG_POS_FF)       = 0u;                  /* master sends 0x60B1 / 0x60B2 */
     FOC(FOC_REG_BEMF_K)       = cfg->bemf_k;
+    FOC(FOC_REG_VEL_SPW)      = cfg->vel_spw ? cfg->vel_spw : 4096u;
     FOC(FOC_REG_IQ_LIMIT)     = cfg->iq_limit;
     FOC(FOC_REG_VEL_LIMIT)    = cfg->vel_limit;
     FOC(FOC_REG_V_LIMIT)      = cfg->v_limit;

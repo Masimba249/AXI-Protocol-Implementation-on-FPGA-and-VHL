@@ -78,7 +78,7 @@ int main(void)
     memset(&cfg, 0, sizeof cfg);
     cfg.sync_base = (uintptr_t)sync_regs; cfg.foc_base = (uintptr_t)foc_regs;
     cfg.watchdog_cycles = 100; cfg.period = 5000; cfg.deadtime = 50; cfg.dt_comp = 25;
-    cfg.kp_i = 8360; cfg.ki_i = 418; cfg.kp_v = 19660; cfg.ki_v = 123; cfg.kp_p = 100; cfg.bemf_k = 16364;
+    cfg.kp_i = 8360; cfg.ki_i = 418; cfg.kp_v = 19660; cfg.ki_v = 123; cfg.kp_p = 150; cfg.bemf_k = 16364; cfg.vel_spw = 3072;
     cfg.iq_limit = 320; cfg.vel_limit = 120; cfg.v_limit = 1000; cfg.oc_limit = 1600;
     cfg.elec_scale = 4096; cfg.enc_offset = 12345; cfg.i_offset_a = 2055; cfg.i_offset_b = 2043;
 
@@ -87,7 +87,8 @@ int main(void)
     ethercat_app_init(&cfg);
     CHECK(foc_regs[FOC_REG_CTRL / 4] == (FOC_CTRL_EN | FOC_CTRL_SRC), "drive CTRL after init = 0x%x", foc_regs[FOC_REG_CTRL / 4]);
     CHECK(foc_regs[FOC_REG_KP_I / 4] == 8360 && foc_regs[FOC_REG_ENC_OFFSET / 4] == 12345 &&
-          foc_regs[FOC_REG_DT_COMP / 4] == 25 && foc_regs[FOC_REG_POS_FF / 4] == 0, "drive tuning written");
+          foc_regs[FOC_REG_DT_COMP / 4] == 25 && foc_regs[FOC_REG_POS_FF / 4] == 0 &&
+          foc_regs[FOC_REG_VEL_SPW / 4] == 3072, "drive tuning written");
 
     sm(0, 0x1000, 128, 0x26); sm(1, 0x1080, 128, 0x22);
     CHECK(request_state(ESCpreop), "PREOP");

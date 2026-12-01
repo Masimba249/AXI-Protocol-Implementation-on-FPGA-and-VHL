@@ -33,7 +33,7 @@ typedef struct {
 
     /* drive tuning written at init (see README section 10 for derivation) */
     uint16_t  period, deadtime, dt_comp;
-    uint16_t  kp_i, ki_i, kp_v, ki_v, kp_p, bemf_k;
+    uint16_t  kp_i, ki_i, kp_v, ki_v, kp_p, bemf_k, vel_spw;
     uint16_t  iq_limit, vel_limit, v_limit, oc_limit;
     uint32_t  elec_scale, enc_offset;
     uint16_t  i_offset_a, i_offset_b;

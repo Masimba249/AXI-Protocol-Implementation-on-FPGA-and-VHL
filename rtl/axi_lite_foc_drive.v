@@ -78,7 +78,7 @@ module axi_lite_foc_drive (
     reg [7:0]  r_deadtime, r_mode;
     reg [31:0] r_tpos, r_tvel, r_tiq;
     reg [15:0] r_align_id, r_kp_i, r_ki_i, r_kp_v, r_ki_v, r_kp_p, r_pos_ff;
-    reg [15:0] r_iq_lim, r_vel_lim, r_v_lim, r_oc_lim, r_bemf_k, r_dt_comp;
+    reg [15:0] r_iq_lim, r_vel_lim, r_v_lim, r_oc_lim, r_bemf_k, r_dt_comp, r_vel_spw;
     reg [31:0] r_follow_lim, r_enc_offset;
     reg [23:0] r_elec_scale;
     reg [11:0] r_off_a, r_off_b;
@@ -127,7 +127,7 @@ module axi_lite_foc_drive (
         .kp_i (r_kp_i), .ki_i (r_ki_i), .kp_v (r_kp_v), .ki_v (r_ki_v),
         .kp_p (r_kp_p), .pos_ff (r_pos_ff),
         .iq_lim (r_iq_lim), .vel_lim (r_vel_lim), .v_lim (r_v_lim), .oc_lim (r_oc_lim),
-        .follow_lim (r_follow_lim), .bemf_k (r_bemf_k), .dt_comp (r_dt_comp),
+        .follow_lim (r_follow_lim), .bemf_k (r_bemf_k), .dt_comp (r_dt_comp), .vel_spw (r_vel_spw),
         .duty_a (duty_a), .duty_b (duty_b), .duty_c (duty_c),
         .ia (ia), .ib (ib), .id (id), .iq (iq), .vd (vd), .vq (vq), .iq_ref (iq_ref),
         .vel (vel), .theta (theta), .pos_s (pos_s),
@@ -231,6 +231,7 @@ module axi_lite_foc_drive (
             `FOC_REG_I_OFFSET_B:   cfg_rd = {20'd0, r_off_b};
             `FOC_REG_BEMF_K:       cfg_rd = {16'd0, r_bemf_k};
             `FOC_REG_DT_COMP:      cfg_rd = {16'd0, r_dt_comp};
+            `FOC_REG_VEL_SPW:      cfg_rd = {16'd0, r_vel_spw};
             default:               cfg_rd = 32'd0;
         endcase
     end
@@ -252,6 +253,7 @@ module axi_lite_foc_drive (
             r_kp_p <= 16'd0; r_pos_ff <= 16'd0;
             r_iq_lim <= 16'd0; r_vel_lim <= 16'd0; r_v_lim <= 16'd0;   // safe: no torque / voltage
             r_oc_lim <= 16'd2000; r_follow_lim <= 32'd0; r_bemf_k <= 16'd0; r_dt_comp <= 16'd0;
+            r_vel_spw <= 16'd4096;       // plain PI until tuned
             r_elec_scale <= 24'd0; r_enc_offset <= 32'd0;
             r_off_a <= 12'd2048; r_off_b <= 12'd2048;
         end else begin
@@ -295,6 +297,7 @@ module axi_lite_foc_drive (
                                 `FOC_REG_I_OFFSET_B:   r_off_b      <= wr_val[11:0];
                                 `FOC_REG_BEMF_K:       r_bemf_k     <= wr_val[15:0];
                                 `FOC_REG_DT_COMP:      r_dt_comp    <= wr_val[15:0];
+                                `FOC_REG_VEL_SPW:      r_vel_spw    <= wr_val[15:0];
                                 default: ;
                             endcase
                         end

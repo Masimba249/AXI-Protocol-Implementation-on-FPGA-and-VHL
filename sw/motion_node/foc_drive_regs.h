@@ -46,6 +46,7 @@
 #define FOC_REG_SAMPLES        0x8Cu   /* ro  current-loop samples since reset */
 #define FOC_REG_BEMF_K         0x90u   /* rw  back-EMF feed-forward, Q4.12, PWM counts per velocity unit */
 #define FOC_REG_DT_COMP        0x94u   /* rw  dead-time compensation, PWM counts (~ DEADTIME / 2) */
+#define FOC_REG_VEL_SPW        0x98u   /* rw  CSV set-point weight b, Q4.12 (P acts on b*cmd - vel; 4096 = plain PI) */
 #define FOC_REG_ID_REG         0xFCu   /* ro  FOC_ID_VALUE */
 
 #define FOC_ID_VALUE           0xF0C00001u

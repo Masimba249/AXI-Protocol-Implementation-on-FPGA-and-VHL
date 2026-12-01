@@ -23,8 +23,11 @@
 //   CSP : vel_cmd = KP_P*(target_pos - pos) + target_vel (velocity offset)
 //                   [+ POS_FF*(target change per update) if no offset is sent]
 //   CSV : vel_cmd = target_vel
-//   CSP/CSV : iq_ref = PI_v(vel_cmd - vel) + target_iq (torque offset),
-//             velocity command / error in Q12, conditional-integration anti-windup
+//   CSP/CSV : iq_ref = KP_V*(b*vel_cmd - vel) + KI_V*sum(vel_cmd - vel) + target_iq
+//             (set-point weight b = VEL_SPW, CSV only: b < 1 removes the step-
+//             response overshoot of a plain PI without changing disturbance
+//             rejection; CSP uses b = 1 so the velocity feed-forward is intact;
+//             velocity command / error in Q12, conditional-integration anti-windup)
 //   CST : iq_ref = target_iq
 // Velocity / torque offsets are how a CiA 402 master feeds the trajectory's
 // own velocity and acceleration forward (objects 0x60B1 / 0x60B2), so the
@@ -58,6 +61,7 @@ module foc_core (
     input  wire [15:0] iq_lim, vel_lim, v_lim, oc_lim,
     input  wire [15:0] bemf_k,          // vq feed-forward per velocity unit, Q4.12
     input  wire [15:0] dt_comp,         // dead-time compensation, PWM counts
+    input  wire [15:0] vel_spw,         // velocity-loop set-point weight, Q4.12
     input  wire [31:0] follow_lim,
 
     output reg  [15:0] duty_a, duty_b, duty_c,
@@ -276,7 +280,7 @@ module foc_core (
     reg  signed [31:0]  ff_delta;
     reg  [7:0]          ff_age;
     reg  [7:0]          m_mode_prev;
-    reg  signed [47:0]  vcmd, ev, pv, iv, integ_v;
+    reg  signed [47:0]  vcmd, ev, ev_p, pv, iv, integ_v;
 
     wire signed [47:0]  iq_lim_s  = $signed({32'd0, iq_lim});
     wire signed [47:0]  vel_lim_s = $signed({32'd0, vel_lim});
@@ -303,7 +307,7 @@ module foc_core (
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             m_st <= 3'd0; tp_last <= 0; ff_delta <= 0; ff_age <= 0; m_mode_prev <= 8'd0;
-            vcmd <= 0; ev <= 0; pv <= 0; iv <= 0; integ_v <= 0;
+            vcmd <= 0; ev <= 0; ev_p <= 0; pv <= 0; iv <= 0; integ_v <= 0;
             iq_ref <= 0; iq_sat <= 1'b0; follow_trip <= 1'b0;
         end else begin
             follow_trip <= 1'b0;
@@ -343,12 +347,17 @@ module foc_core (
 
                 3'd3: begin
                     ev   <= clamp(vcmd - vel_q, 48'sd32767 <<< 12);
+                    // set-point weighting in CSV only: in CSP the command carries the
+                    // master's velocity feed-forward, which must reach the P term in full
+                    ev_p <= (mode == `FOC_MODE_CSV)
+                          ? clamp(((vcmd * $signed({1'b0, vel_spw})) >>> 12) - vel_q, 48'sd32767 <<< 12)
+                          : clamp(vcmd - vel_q, 48'sd32767 <<< 12);
                     m_st <= 3'd4;
                 end
 
                 3'd4: begin
-                    pv   <= (ev * $signed({1'b0, kp_v})) >>> 12;     // back to the integer-error scale
-                    iv   <= (ev * $signed({1'b0, ki_v})) >>> 12;
+                    pv   <= (ev_p * $signed({1'b0, kp_v})) >>> 12;   // back to the integer-error scale
+                    iv   <= (ev   * $signed({1'b0, ki_v})) >>> 12;
                     m_st <= 3'd5;
                 end
 
