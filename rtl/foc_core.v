@@ -23,7 +23,8 @@
 //   CSP : vel_cmd = KP_P*(target_pos - pos) + target_vel (velocity offset)
 //                   [+ POS_FF*(target change per update) if no offset is sent]
 //   CSV : vel_cmd = target_vel
-//   CSP/CSV : iq_ref = PI_v(vel_cmd - vel) + target_iq (torque offset)
+//   CSP/CSV : iq_ref = PI_v(vel_cmd - vel) + target_iq (torque offset),
+//             velocity command / error in Q12, conditional-integration anti-windup
 //   CST : iq_ref = target_iq
 // Velocity / torque offsets are how a CiA 402 master feeds the trajectory's
 // own velocity and acceleration forward (objects 0x60B1 / 0x60B2), so the
@@ -279,6 +280,9 @@ module foc_core (
 
     wire signed [47:0]  iq_lim_s  = $signed({32'd0, iq_lim});
     wire signed [47:0]  vel_lim_s = $signed({32'd0, vel_lim});
+    wire signed [47:0]  vel_lim_q = vel_lim_s <<< 12;          // Q12 velocity limit
+    wire signed [47:0]  tvel_q    = $signed({{16{target_vel[31]}}, target_vel}) <<< 12;
+    wire signed [47:0]  vel_q     = $signed({{16{vel[31]}}, vel}) <<< 12;
     wire signed [47:0]  iqi_lim   = iq_lim_s <<< 12;
 
     wire signed [31:0]  tgt_delta = target_pos - tp_last;
@@ -289,6 +293,11 @@ module foc_core (
     wire signed [47:0]  integ_v_n = clamp(integ_v + iv, iqi_lim);
     wire signed [47:0]  tiq_s     = $signed({{16{target_iq[31]}}, target_iq});
     wire signed [47:0]  iq_u      = ((integ_v_n + pv) >>> 12) + tiq_s;      // all-signed (see vcmd)
+    // conditional integration: freeze the integrator while the output is
+    // saturated in the direction the integrator would push it further
+    wire signed [47:0]  iq_u_old  = ((integ_v + pv) >>> 12) + tiq_s;
+    wire                wind_up   = (iq_u_old >  iq_lim_s && iv > 0) ||
+                                    (iq_u_old < -iq_lim_s && iv < 0);
     wire                vel_mode  = (mode == `FOC_MODE_CSP) || (mode == `FOC_MODE_CSV);
 
     always @(posedge clk or negedge rst_n) begin
@@ -316,32 +325,36 @@ module foc_core (
                     m_st <= 3'd2;
                 end
 
+                // Velocity command and error are kept in Q12 (12 fractional bits):
+                // truncating KP_P * error to whole velocity units would leave a
+                // dead band of |error| < 1 / KP_P counts in which the position
+                // loop commands exactly nothing (41 counts at KP_P = 0.024).
                 3'd2: begin
                     if (mode == `FOC_MODE_CSP)
                         // every operand signed: one unsigned term would make the
                         // whole sum unsigned and turn >>> into a logical shift
-                        vcmd <= clamp(((perr_sat * $signed({1'b0, kp_p})) >>> 12) +
-                                      ((ff_delta * $signed({1'b0, pos_ff})) >>> 12) +
-                                      $signed({{16{target_vel[31]}}, target_vel}), vel_lim_s);
+                        vcmd <= clamp((perr_sat * $signed({1'b0, kp_p})) +
+                                      (ff_delta * $signed({1'b0, pos_ff})) +
+                                      tvel_q, vel_lim_q);
                     else
-                        vcmd <= clamp({{16{target_vel[31]}}, target_vel}, vel_lim_s);
+                        vcmd <= clamp(tvel_q, vel_lim_q);
                     m_st <= 3'd3;
                 end
 
                 3'd3: begin
-                    ev   <= clamp(vcmd - vel, 48'sd32767);
+                    ev   <= clamp(vcmd - vel_q, 48'sd32767 <<< 12);
                     m_st <= 3'd4;
                 end
 
                 3'd4: begin
-                    pv   <= ev * $signed({1'b0, kp_v});
-                    iv   <= ev * $signed({1'b0, ki_v});
+                    pv   <= (ev * $signed({1'b0, kp_v})) >>> 12;     // back to the integer-error scale
+                    iv   <= (ev * $signed({1'b0, ki_v})) >>> 12;
                     m_st <= 3'd5;
                 end
 
                 3'd5: begin
                     if (vel_mode) begin
-                        if (active) integ_v <= integ_v_n;
+                        if (active && !wind_up) integ_v <= integ_v_n;
                         iq_ref <= active ? sat16(clamp(iq_u, iq_lim_s)) : 16'sd0;
                         iq_sat <= active && ((iq_u > iq_lim_s) || (iq_u < -iq_lim_s));
                     end else if (mode == `FOC_MODE_CST) begin
