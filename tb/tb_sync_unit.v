@@ -93,7 +93,7 @@ module tb_sync_unit;
 
     reg  sync0;
     wire irq, sync_fault, locked, sp_strobe, sp_valid;
-    wire signed [1:0] pwm_trim;
+    wire signed [7:0] pwm_trim;
     wire [31:0] sp0, sp1, sp2, sp3;
 
     wire        pwm_h, pwm_l, adc_trig, adc_cs_n, adc_sclk, adc_miso, adc_valid;

@@ -84,6 +84,7 @@ void app_main(void)
         .capture_shift    = 500u,                     /* 5 us after SYNC0 */
         .late_limit       = 3u,
         .pll_trim_max     = 16u,
+        .pll_trim_step    = 1u,                       /* 100 kHz converter carrier */
         .task_priority    = configMAX_PRIORITIES - 1,
         .task_stack_words = 512u,
         .compute          = compute,

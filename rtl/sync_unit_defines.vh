@@ -20,6 +20,7 @@
 `define SYNC_REG_CAPTURE_SHIFT  8'h10  // rw  clk cycles after SYNC0 at which feedback is captured + IRQ raised
 `define SYNC_REG_LATE_LIMIT     8'h14  // rw  consecutive missed commits that latch SP_FAULT (min 1)
 `define SYNC_REG_PLL_CFG        8'h18  // rw  [7:0] max PWM phase correction per SYNC0 cycle, clk cycles
+                                       //     [15:8] max trim per PWM period, clk cycles (0 -> 1)
 `define SYNC_REG_PHASE_TARGET   8'h1C  // rw  [15:0] wanted PWM phase at SYNC0, clk cycles
 `define SYNC_REG_COMMIT         8'h20  // w: bit0 = 1 -> apply SP0..3 at next SYNC0; r: [0] commit pending
 `define SYNC_REG_SP0            8'h24  // rw  setpoint shadow registers (applied at SYNC0)

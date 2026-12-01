@@ -1,0 +1,29 @@
+
+25. Printing statistics.
+
+=== axi_lite_foc_drive ===
+
+        +----------Local Count, excluding submodules.
+        | 
+    13281 wires
+    19485 wire bits
+       51 public wires
+      486 public wire bits
+       42 ports
+      448 port bits
+     7183 cells
+        7   $scopeinfo
+        1   BUFG
+      517   CARRY4
+       29   DSP48E1
+     2136   FDCE
+       20   FDPE
+      271   IBUF
+      246   INV
+     1310   LUT2
+      476   LUT3
+      470   LUT4
+      757   LUT5
+      766   LUT6
+      177   OBUF
+

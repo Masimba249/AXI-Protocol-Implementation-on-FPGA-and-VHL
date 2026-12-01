@@ -51,7 +51,7 @@ static void motion_task(void *arg)
 {
     motion_feedback_t fb;
     motion_setpoint_t sp;
-    uint32_t status;
+    uint32_t status, faulted = 0;
     (void)arg;
 
     for (;;) {
@@ -61,9 +61,11 @@ static void motion_task(void *arg)
 
         status = SYNC(SYNC_REG_STATUS);
         if (status & (SYNC_ST_SP_FAULT | SYNC_ST_SYNC_LOST)) {
-            if (s_cfg.on_fault != 0)
+            if (!faulted && s_cfg.on_fault != 0)
                 s_cfg.on_fault(status, s_cfg.ctx);
-            continue;                          /* wait for motion_node_clear_faults() */
+            faulted = 1;
+        } else {
+            faulted = 0;
         }
 
         fb.fb[0] = SYNC(SYNC_REG_FB0);
@@ -71,6 +73,7 @@ static void motion_task(void *arg)
         fb.fb[2] = SYNC(SYNC_REG_FB2);
         fb.fb[3] = SYNC(SYNC_REG_FB3);
         fb.cycle = SYNC(SYNC_REG_CYCLE_CNT);
+        fb.sync_status = status;
 
         s_cfg.compute(&fb, &sp, s_cfg.ctx);
 
@@ -89,17 +92,20 @@ int motion_node_init(const motion_node_cfg_t *cfg)
         return -1;
     s_cfg = *cfg;
 
-    if (SYNC(SYNC_REG_ID) != SYNC_ID_VALUE || CONV(CONV_REG_ID) != CONV_ID_VALUE)
+    if (SYNC(SYNC_REG_ID) != SYNC_ID_VALUE ||
+        (s_cfg.conv_base != 0u && CONV(CONV_REG_ID) != CONV_ID_VALUE))
         return -2;
 
     /* everything off while configuring */
     SYNC(SYNC_REG_CTRL) = 0u;
-    CONV(CONV_REG_CTRL) = 0u;
+    if (s_cfg.conv_base != 0u)
+        CONV(CONV_REG_CTRL) = 0u;
 
     SYNC(SYNC_REG_CYCLE_NOM)     = s_cfg.cycle_clk;
     SYNC(SYNC_REG_CAPTURE_SHIFT) = s_cfg.capture_shift;
     SYNC(SYNC_REG_LATE_LIMIT)    = s_cfg.late_limit ? s_cfg.late_limit : 3u;
-    SYNC(SYNC_REG_PLL_CFG)       = s_cfg.pll_trim_max ? s_cfg.pll_trim_max : 16u;
+    SYNC(SYNC_REG_PLL_CFG)       = ((uint32_t)s_cfg.pll_trim_step << 8) |
+                                   (s_cfg.pll_trim_max ? s_cfg.pll_trim_max : 16u);
     SYNC(SYNC_REG_PHASE_TARGET)  = 0u;
 
     if (xTaskCreate(motion_task, "motion", (configSTACK_DEPTH_TYPE)s_cfg.task_stack_words,
@@ -127,7 +133,8 @@ int motion_node_start(void)
     if (wait_status(SYNC_ST_ACTIVE | SYNC_ST_SP_VALID, 100u) != 0)
         return -1;                             /* no SYNC0 from the fieldbus master? */
 
-    CONV(CONV_REG_CTRL) = CONV_RUN;
+    if (s_cfg.conv_base != 0u)
+        CONV(CONV_REG_CTRL) = CONV_RUN;
     return wait_status(SYNC_ST_LOCKED, 100u);  /* PWM phase-locked to SYNC0 */
 }
 
@@ -136,7 +143,13 @@ void motion_node_clear_faults(void)
     /* sync unit first: the converter refuses to clear while ext_fault is set */
     SYNC(SYNC_REG_CTRL) = SYNC_RUN | SYNC_CTRL_FAULT_CLR;
     (void)wait_status(SYNC_ST_SP_VALID, 100u);
-    CONV(CONV_REG_CTRL) = CONV_RUN | CONV_CTRL_FCLR;
+    if (s_cfg.conv_base != 0u)
+        CONV(CONV_REG_CTRL) = CONV_RUN | CONV_CTRL_FCLR;
+}
+
+void motion_node_request_sync_fault_clear(void)
+{
+    SYNC(SYNC_REG_CTRL) = SYNC_RUN | SYNC_CTRL_FAULT_CLR;
 }
 
 void motion_node_get_stats(motion_node_stats_t *out)

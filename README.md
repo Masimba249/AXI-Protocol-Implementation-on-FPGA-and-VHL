@@ -111,6 +111,12 @@ rtl/                          Synthesizable Verilog
   conv_init_seq.v, btn_debounce.v, fpga_converter_top.v   converter board top level
   sync_unit_defines.vh          fieldbus sync-unit register map
   axi_lite_sync_unit.v          SYNC0 sync unit: setpoint commit, capture, PLL  -- section 9
+  foc_defines.vh                FOC drive register map
+  axi_lite_foc_drive.v          FOC servo drive (AXI4-Lite slave)                -- section 10
+  foc_core.v / foc_cordic.v     Clarke/Park, d-q current PI, SVPWM, CSP/CSV/CST loops / CORDIC
+  foc_pwm3.v / foc_qei.v        center-aligned 3-phase PWM + dead time / encoder interface
+  adc_ad7476_dual.v             simultaneous 2-channel current ADC reader (Pmod AD1)
+  zynq_motion_pl.v              Zynq PL top: sync unit + FOC drive + ADC, Vivado interfaces
 
 tb/                            Testbenches (Icarus Verilog)
   tb_axi_lite_top.v              drives the AXI4-Lite fabric from a stimulus file
@@ -118,6 +124,9 @@ tb/                            Testbenches (Icarus Verilog)
   tb_converter_ctrl.v            closed-loop converter-controller verification (56 checks)
   tb_fpga_converter_top.v        converter board-level smoke test
   tb_sync_unit.v                 sync unit + converter + modelled RTOS (43 checks)
+  tb_foc_cordic.v                CORDIC unit test (2006 vectors)
+  tb_foc_drive.v                 sync unit + FOC drive + PMSM model + modelled RTOS
+  pmsm_plant_model.v             inverter + PMSM + mechanics + encoder model (sim only)
   buck_plant_model.v             switching buck power-stage model (sim only)
   ad7476_model.v                 AD7476A serial-ADC model (sim only)
 
@@ -126,6 +135,7 @@ sim/
   run_axi_stream_sim.sh / .ps1   compile + run the AXI4-Stream testbench
   run_converter_sim.sh / .ps1    compile + run both converter testbenches
   run_sync_sim.sh / .ps1         compile + run the sync-unit system testbench
+  run_foc_sim.sh / .ps1          compile + run the CORDIC and FOC drive testbenches
   stimulus/                      MATLAB-generated stimulus + expected-result files
   results/                       simulation logs, VCD waveforms, result files, plots
 
@@ -140,16 +150,30 @@ matlab/
   run_converter_flow.m           converter simulations + check + plot
   check_converter_results.m      converter check summary + closed-loop plot
   check_sync_results.m           sync-unit check summary + phase / setpoint plot
+  check_foc_results.m            FOC drive check summary + current / speed / position plot
 
 sw/motion_node/                FreeRTOS firmware skeleton for the sync unit (section 9)
   sync_unit_regs.h               register map for C (checked against the RTL)
+  foc_drive_regs.h               FOC drive register map for C (checked against the RTL)
   motion_node.c / .h             SYNC0-driven motion task, ISR, start / fault handling
   example_app.c                  example application + deadline supervisor
   check_regmap.py, check.sh      register-map cross-check + compile check
 
+sw/ethercat/                   EtherCAT CiA 402 drive firmware (section 10)
+  lan9252_hal.c, lan9252_port.h  LAN9252 SPI hardware layer for SOES
+  objectlist.c, utypes.h, ecat_options.h   CiA 402 object dictionary + PDO mapping
+  cia402.c / .h                  CiA 402 drive state machine
+  ethercat_app.c / .h            SOES + CiA 402 + FPGA glue (runs in the SYNC0 task)
+  lan9252_port_zynq.c, ethercat_main_zynq.c   Zynq SPI + FreeRTOS tasks (not yet built)
+  test/, check.sh                host tests (SOES fetched at a pinned commit)
+
+vivado/zybo_motion_bd.tcl      Zynq block design for the Zybo Z7 (not yet run)
+synth/run_yosys.sh             Yosys synthesis check, reports in synth/reports/
+
 constraints/
   basys3_example.xdc            EXAMPLE (unofficial) pin mapping for fpga_top.v
   basys3_converter_example.xdc  EXAMPLE (unofficial) pin mapping for fpga_converter_top.v
+  zybo_z7_motion.xdc            EXAMPLE pin mapping for the Zynq motion node (Zybo Z7)
 ```
 
 ---
@@ -161,7 +185,9 @@ constraints/
 | **MATLAB**        | stimulus generation, golden model, checking, plots | R2024b (needs `string` support, R2017a+) |
 | **Icarus Verilog**| compiling/simulating the Verilog (`iverilog`, `vvp`) | 12.0 (`s20150603`) |
 | *(optional)* Xilinx Vivado | synthesizing `fpga_top.v` / `fpga_converter_top.v` for real hardware | not required for simulation; no Vivado run has been done yet |
-| *(optional)* Python 3 + gcc | `sw/motion_node/check.sh` (register-map cross-check + firmware compile check) | Python 3.9, gcc (MSYS2 MinGW-w64) |
+| *(optional)* Python 3 + gcc | `sw/motion_node/check.sh`, `sw/ethercat/check.sh` (register-map cross-check, firmware host tests) | Python 3.9, gcc 16.1 (MSYS2 MinGW-w64) |
+| *(optional)* git | `sw/ethercat/check.sh` fetches SOES v3.2.1 | any |
+| *(optional)* Yosys | `synth/run_yosys.sh` synthesis check | 0.71 via `pip install yowasp-yosys` |
 
 No MATLAB toolboxes are required — only base MATLAB (`rng`, `textscan`, `bitand`, etc.).
 
@@ -663,23 +689,64 @@ A FreeRTOS driver for the CPU that will replace the CPU-less init sequencer:
 - `example_app.c` shows a rate-limited target from fieldbus process data, plus a
   low-priority supervisor that watches the hardware-measured deadline margin.
 
-`sw/motion_node/check.sh` cross-checks all 71 register-map symbols between the C
-header and the Verilog defines, and compiles the driver with
-`-Wall -Wextra -Wpedantic -Werror`. That compile is against minimal FreeRTOS API stubs
-(`host_check/`), so it checks the code compiles, not that it runs on a target.
+The motion task calls `compute()` every cycle, including while a fault is latched, with
+the sync unit's status in `fb->sync_status`. That way a fieldbus layer can report the
+fault in its statusword. `on_fault()` fires once when a fault appears. With
+`conv_base = 0` the converter steps are skipped, so the application can manage another
+stage, such as the FOC drive in section 10.
 
-### 9.5 What is not done yet
+`sw/motion_node/check.sh` cross-checks all 126 register-map symbols (sync unit,
+converter, FOC drive) between the C headers and the Verilog defines, and compiles the
+driver with `-Wall -Wextra -Wpedantic -Werror`. That compile is against minimal FreeRTOS
+API stubs (`host_check/`), so it checks the code compiles, not that it runs on a target.
 
-- **CPU + fieldbus integration.** The next step is a Vivado block design: MicroBlaze
-  (or Zynq PS) + FreeRTOS, an AXI interconnect to both slaves, and an AXI INTC for the
-  sync IRQ. Then an EtherCAT slave controller (e.g. a LAN9252 over SPI with the
-  open-source SOES stack) providing SYNC0 and process data. For PROFINET, the
-  open-source p-net stack covers RT class only; IRT isochronous mode needs certified
-  hardware (e.g. netX / ERTEC). The Basys 3 has no Ethernet, so this needs a different
-  board or an add-on.
-- **Motor drives.** Robot joints need a three-phase inverter with FOC. The converter's
-  loop is the stepping stone (it becomes the current loop), and the sync unit's
-  4 × 32-bit SP/FB channels are sized for CiA 402 cyclic modes (target position /
-  velocity / torque, actual position + status).
-- **Verification scope.** All of this has been verified in simulation only. Nothing has
-  been synthesized or run on hardware.
+### 9.5 Next steps
+
+Section 10 implements the motor drive, the EtherCAT slave and the Zynq integration that
+this section used to list as future work. PROFINET is still open: the open-source p-net
+stack covers RT class only, and IRT isochronous mode needs certified hardware (e.g.
+netX / ERTEC).
+
+---
+
+## 10. EtherCAT servo drive on a Zynq (FOC + CiA 402)
+
+### 10.1 CiA 402 drive state machine
+
+![CiA 402 drive state machine](docs/images/cia402_state_machine.png)
+
+The drive follows the CiA 402 (IEC 61800-7-201) power state machine. The master moves
+it through the states with the controlword (0x6040) and reads the state back from the
+statusword (0x6041). The rule shown in the title is enforced in two places:
+
+- **Bridge only switches in Operation enabled.** `ethercat_app.c` sends the FOC drive a
+  mode other than `MODE_OFF` only in *Operation enabled*, plus a zero-velocity hold
+  during *Quick stop active*. In every other state the drive receives `MODE_OFF`, which
+  keeps all six gates low, and the position target tracks the actual position, so
+  enabling never makes the axis jump.
+- **Every fault ends with the FETs off.** Over-current, following error, current-ADC
+  timeout and sync faults (late setpoints, lost SYNC0) are latched **in the FPGA**. The
+  FPGA turns all six gates off within a clock cycle or two of detecting the fault,
+  before the firmware has even seen it. Detection itself is immediate for sync faults;
+  over-current is detected at the next 50 µs current sample. The state machine then reports *Fault reaction active* for one
+  cycle and *Fault* until the master sends a fault reset: a 0→1 edge on controlword
+  bit 7. The reset is only accepted once the hardware fault has cleared.
+
+Implemented in `sw/ethercat/cia402.c`. `sw/ethercat/test/test_cia402.c` checks all of
+the following:
+- every transition in the diagram;
+- the transitions it doesn't draw: *Disable voltage* from any powered state, *Shutdown*
+  from *Switched on* / *Operation enabled*, and *Disable operation* back to *Switched on*;
+- the statusword pattern of every state.
+
+The diagram's annotations, compared with what the firmware does today:
+
+| State | Diagram | Implementation |
+|-------|---------|----------------|
+| Not ready to switch on | self-test, ADC offset calibration | passes straight to *Switch on disabled* on the first cycle. Offset calibration is a separate commissioning step (`FOC_REG_RAW_ADC`, section 10.4), not yet automatic |
+| Ready to switch on | bridge off, bus checked | bridge off. **No DC-bus voltage check yet:** the design doesn't measure the bus voltage |
+| Switched on | bootstrap caps charged | bridge off. **No bootstrap pre-charge yet:** the low-side FETs are not pulsed before enabling |
+| Operation enabled | loops closed, torque on | as drawn: CSP / CSV / CST from 0x6060, with velocity and torque offsets 0x60B1 / 0x60B2 |
+| Quick stop active | ramp to stop, then off | zero-velocity hold (CSV, target 0), decelerating at the `IQ_LIMIT` torque limit rather than a configured ramp. Goes to *Switch on disabled* at standstill |
+| Fault reaction active | brake ramp or coast | coast: the FPGA has already switched the bridge off, so the reaction is complete after one cycle |
+| Fault | all FETs off, latched | as drawn |

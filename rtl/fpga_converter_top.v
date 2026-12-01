@@ -138,7 +138,7 @@ module fpga_converter_top #(
         .ocp_n (ocp_n),
         .pwm_h (pwm_h_i), .pwm_l (pwm_l_i),
         .status_o (status), .vmeas_o (vmeas),
-        .period_trim (2'sb00), .ext_fault (1'b0), .vref_ext (12'd0),
+        .period_trim (8'sd0), .ext_fault (1'b0), .vref_ext (12'd0),
         .period_start_o (), .duty_o ()
     );
 

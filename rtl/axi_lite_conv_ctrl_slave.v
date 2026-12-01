@@ -70,7 +70,7 @@ module axi_lite_conv_ctrl_slave (
 
     // ------------------------- fieldbus sync hooks ------------------------
     // (tie period_trim / ext_fault / vref_ext to 0 when no sync unit is used)
-    input  wire signed [1:0] period_trim, // PWM phase-lock trim from the sync unit
+    input  wire signed [7:0] period_trim, // PWM phase-lock trim from the sync unit
     input  wire        ext_fault,     // latched as STATUS.EXT, stops the converter
     input  wire [11:0] vref_ext,      // reference used when CTRL.VREF_SRC = 1
     output wire        period_start_o,

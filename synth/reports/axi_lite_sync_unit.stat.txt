@@ -1,0 +1,27 @@
+
+25. Printing statistics.
+
+=== axi_lite_sync_unit ===
+
+        +----------Local Count, excluding submodules.
+        | 
+     2946 wires
+     5914 wire bits
+       37 public wires
+      453 public wire bits
+       36 ports
+      435 port bits
+     2945 cells
+        1   BUFG
+      134   CARRY4
+      968   FDCE
+       42   FDPE
+      253   IBUF
+       46   INV
+      242   LUT2
+      130   LUT3
+      234   LUT4
+      499   LUT5
+      214   LUT6
+      182   OBUF
+

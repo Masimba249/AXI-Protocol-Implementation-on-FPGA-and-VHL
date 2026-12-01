@@ -1,0 +1,27 @@
+
+25. Printing statistics.
+
+=== axi_stream_fifo ===
+
+        +----------Local Count, excluding submodules.
+        | 
+      141 wires
+      379 wire bits
+       29 public wires
+      175 public wire bits
+       13 ports
+       31 port bits
+      281 cells
+        1   BUFG
+        4   CARRY4
+       13   FDCE
+      144   FDRE
+       13   IBUF
+        3   INV
+        7   LUT2
+       11   LUT3
+        1   LUT4
+        9   LUT5
+       57   LUT6
+       18   OBUF
+

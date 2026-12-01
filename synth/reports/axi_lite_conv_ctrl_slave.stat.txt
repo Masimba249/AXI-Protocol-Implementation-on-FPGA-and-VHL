@@ -1,0 +1,29 @@
+
+25. Printing statistics.
+
+=== axi_lite_conv_ctrl_slave ===
+
+        +----------Local Count, excluding submodules.
+        | 
+     2462 wires
+     4705 wire bits
+       38 public wires
+      247 public wire bits
+       32 ports
+      223 port bits
+     1832 cells
+        2   $scopeinfo
+        1   BUFG
+      102   CARRY4
+        3   DSP48E1
+      472   FDCE
+       25   FDPE
+      142   IBUF
+       37   INV
+      245   LUT2
+       91   LUT3
+      132   LUT4
+      240   LUT5
+      259   LUT6
+       81   OBUF
+

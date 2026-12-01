@@ -1,0 +1,29 @@
+
+25. Printing statistics.
+
+=== zynq_motion_pl ===
+
+        +----------Local Count, excluding submodules.
+        | 
+    15051 wires
+    23842 wire bits
+       80 public wires
+      533 public wire bits
+       51 ports
+      312 port bits
+     9428 cells
+       10   $scopeinfo
+        1   BUFG
+      625   CARRY4
+       25   DSP48E1
+     3079   FDCE
+       65   FDPE
+      217   IBUF
+      286   INV
+     1428   LUT2
+      666   LUT3
+      726   LUT4
+     1140   LUT5
+     1065   LUT6
+       95   OBUF
+

@@ -26,7 +26,7 @@
 //     changes the stage's duty-to-voltage gain in one step (the 0.7 V diode
 //     drop disappears, DCM is forced into CCM) and kicks the output; the
 //     gradual hand-over lets the loop follow.
-//   - `period_trim` (-1 / 0 / +1) is added to the period loaded at each
+//   - `period_trim` (signed clk cycles) is added to the period loaded at each
 //     wrap. The fieldbus sync unit uses it to phase-lock the carrier to
 //     SYNC0 (tie to 0 when unused).
 //   - When `en` is low both outputs are off (half-bridge tri-stated) and the
@@ -47,7 +47,7 @@ module conv_pwm #(
     input  wire [15:0] duty,        // high-side on-time, clk cycles (>= period -> 100 %)
     input  wire [7:0]  deadtime,    // clk cycles
     input  wire        sync_en,     // 0 = low side held off (diode emulation)
-    input  wire signed [1:0] period_trim, // +-1 clk on the next period (phase lock)
+    input  wire signed [7:0] period_trim, // clk cycles added to the next period (phase lock)
 
     output reg         pwm_h,       // high-side gate command
     output reg         pwm_l,       // low-side gate command
@@ -104,7 +104,7 @@ module conv_pwm #(
             // ---------------- carrier + shadow registers ----------------
             if (wrap) begin
                 cnt       <= 16'd0;
-                period_sh <= period_eff + {{14{period_trim[1]}}, period_trim};
+                period_sh <= period_eff + {{8{period_trim[7]}}, period_trim};
                 duty_sh   <= duty;
             end else begin
                 cnt <= cnt + 16'd1;

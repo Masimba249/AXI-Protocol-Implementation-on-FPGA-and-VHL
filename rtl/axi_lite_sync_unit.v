@@ -36,8 +36,9 @@
 //
 // PWM phase lock: at each SYNC0 the unit measures where the PWM carrier is
 // (cycles since its last period start, wrapped to +-period/2) relative to
-// PHASE_TARGET and lengthens / shortens up to PLL_CFG[7:0] of the following
-// PWM periods by one clk cycle each. A PI law (P = 1/2, I = 1/16 per cycle)
+// PHASE_TARGET and spreads a correction of up to PLL_CFG[7:0] clk cycles
+// over the following PWM periods, at most PLL_CFG[15:8] cycles per period
+// (default 1, i.e. +-1 cycle per period). A PI law (P = 1/2, I = 1/16 per cycle)
 // removes both phase offset and the frequency offset between the local
 // oscillator and the fieldbus clock (ppm drift). The SYNC0 period must be an
 // integer number of PWM periods.
@@ -81,7 +82,7 @@ module axi_lite_sync_unit (
 
     input  wire [15:0] pwm_period,           // nominal PWM period, clk cycles
     input  wire        pwm_period_start,     // 1-cycle pulse per PWM period
-    output wire signed [1:0] pwm_trim,       // -1 / 0 / +1 cycle for the next PWM period
+    output wire signed [7:0] pwm_trim,       // clk cycles to add to the next PWM period
     output reg         locked
 );
 
@@ -93,6 +94,7 @@ module axi_lite_sync_unit (
     reg [31:0] r_capture_shift;
     reg [7:0]  r_late_limit;
     reg [7:0]  r_trim_max;
+    reg [7:0]  r_trim_step;
     reg [15:0] r_phase_target;
     reg [31:0] sh0, sh1, sh2, sh3;           // setpoint shadows
 
@@ -259,7 +261,10 @@ module axi_lite_sync_unit (
     wire signed [19:0] corr       = (corr_raw > tmax) ? tmax : (corr_raw < -tmax) ? -tmax : corr_raw;
     wire        [17:0] e_abs      = e_wrap[17] ? -e_wrap : e_wrap;
 
-    assign pwm_trim = (trim_rem > 0) ? 2'sb01 : (trim_rem < 0) ? 2'sb11 : 2'sb00;
+    wire signed [15:0] step_s   = (r_trim_step == 8'd0) ? 16'sd1 : $signed({8'd0, r_trim_step});
+    wire signed [15:0] trim_now = (trim_rem >  step_s) ?  step_s :
+                                  (trim_rem < -step_s) ? -step_s : trim_rem;
+    assign pwm_trim = trim_now[7:0];
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -278,7 +283,7 @@ module axi_lite_sync_unit (
         end else begin
             // one +-1 trim is consumed by each PWM period
             if (pwm_period_start && trim_rem != 0)
-                trim_rem <= (trim_rem > 0) ? trim_rem - 16'sd1 : trim_rem + 16'sd1;
+                trim_rem <= trim_rem - trim_now;
 
             if (sync_edge) begin
                 phase_err <= e_wrap[15:0];
@@ -340,7 +345,7 @@ module axi_lite_sync_unit (
             `SYNC_REG_CYCLE_NOM:     wr_old = r_cycle_nom;
             `SYNC_REG_CAPTURE_SHIFT: wr_old = r_capture_shift;
             `SYNC_REG_LATE_LIMIT:    wr_old = {24'd0, r_late_limit};
-            `SYNC_REG_PLL_CFG:       wr_old = {24'd0, r_trim_max};
+            `SYNC_REG_PLL_CFG:       wr_old = {16'd0, r_trim_step, r_trim_max};
             `SYNC_REG_PHASE_TARGET:  wr_old = {16'd0, r_phase_target};
             `SYNC_REG_SP0:           wr_old = sh0;
             `SYNC_REG_SP1:           wr_old = sh1;
@@ -363,6 +368,7 @@ module axi_lite_sync_unit (
             r_capture_shift <= 32'd0;
             r_late_limit    <= 8'd3;
             r_trim_max      <= 8'd16;
+            r_trim_step     <= 8'd1;
             r_phase_target  <= 16'd0;
             sh0 <= 32'd0; sh1 <= 32'd0; sh2 <= 32'd0; sh3 <= 32'd0;
         end else begin
@@ -391,7 +397,10 @@ module axi_lite_sync_unit (
                             `SYNC_REG_CYCLE_NOM:     r_cycle_nom     <= wr_val;
                             `SYNC_REG_CAPTURE_SHIFT: r_capture_shift <= wr_val;
                             `SYNC_REG_LATE_LIMIT:    r_late_limit    <= wr_val[7:0];
-                            `SYNC_REG_PLL_CFG:       r_trim_max      <= wr_val[7:0];
+                            `SYNC_REG_PLL_CFG: begin
+                                r_trim_max  <= wr_val[7:0];
+                                r_trim_step <= wr_val[15:8];
+                            end
                             `SYNC_REG_PHASE_TARGET:  r_phase_target  <= wr_val[15:0];
                             `SYNC_REG_SP0:           sh0 <= wr_val;
                             `SYNC_REG_SP1:           sh1 <= wr_val;
@@ -432,7 +441,7 @@ module axi_lite_sync_unit (
             `SYNC_REG_CYCLE_NOM:      rd_val = r_cycle_nom;
             `SYNC_REG_CAPTURE_SHIFT:  rd_val = r_capture_shift;
             `SYNC_REG_LATE_LIMIT:     rd_val = {24'd0, r_late_limit};
-            `SYNC_REG_PLL_CFG:        rd_val = {24'd0, r_trim_max};
+            `SYNC_REG_PLL_CFG:        rd_val = {16'd0, r_trim_step, r_trim_max};
             `SYNC_REG_PHASE_TARGET:   rd_val = {16'd0, r_phase_target};
             `SYNC_REG_COMMIT:         rd_val = {31'd0, commit_pend};
             `SYNC_REG_SP0:            rd_val = sh0;
